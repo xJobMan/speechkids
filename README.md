@@ -25,8 +25,19 @@ speechkids/
 
 ```bash
 cd backend
+
+# Linux / macOS
 python -m venv .venv
-source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
+source .venv/bin/activate
+
+# Windows (Git Bash)
+py -3.13 -m venv .venv
+source .venv/Scripts/activate
+
+# Windows (PowerShell)
+py -3.13 -m venv .venv
+.venv\Scripts\Activate.ps1
+
 python -m pip install -r requirements.txt
 cp .env.example .env             # Windows CMD: copy .env.example .env
 ```
