@@ -1,0 +1,29 @@
+palabra_objetivo,produccion_real,categoria,fonema,error_esperado
+rata,rata,correcto,R,-
+rata,lata,sustitucion,R,r->l
+rata,data,sustitucion,R,r->d
+rata,ata,omision,R,r omitida
+perro,perro,correcto,R,-
+perro,pero,sustitucion,R,rr->r
+perro,pelo,sustitucion,R,rr->l
+carro,carro,correcto,R,-
+carro,calo,sustitucion,R,rr->l
+ferrocarril,ferrocarril,correcto,R,-
+ferrocarril,fecocaril,omision,R,r omitida
+sol,sol,correcto,S,-
+sol,ol,omision,S,s omitida
+sapo,sapo,correcto,S,-
+sapo,apo,omision,S,s omitida
+mesa,mesa,correcto,S,-
+mesa,mea,omision,S,s omitida
+estrella,estrella,correcto,S,-
+estrella,etrella,omision,S,s omitida
+luna,luna,correcto,L,-
+luna,runa,sustitucion,L,l->r
+luna,una,omision,L,l omitida
+lobo,lobo,correcto,L,-
+lobo,robo,sustitucion,L,l->r
+caracol,caracol,correcto,L,-
+caracol,caraco,omision,L,l omitida
+mamá,mamá,correcto,Neutro,-
+gato,gato,correcto,Neutro,-
