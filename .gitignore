@@ -26,6 +26,9 @@ storage/
 *.flac
 models/
 
+# Datos locales del experimento de grabación
+spike/data/
+
 # Node.js
 node_modules/
 dist/
