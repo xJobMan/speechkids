@@ -1,0 +1,25 @@
+# Entornos virtuales y cachés de Python
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Variables de entorno
+.env
+.env.*
+!.env.example
+
+# Bases de datos y audios
+*.db
+*.sqlite
+*.sqlite3
+storage/
+
+# Node.js
+node_modules/
+dist/
+coverage/
