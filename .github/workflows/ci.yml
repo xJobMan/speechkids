@@ -1,13 +1,15 @@
 name: CI
 
-on: push
+on:
+  push:
+  pull_request:
 
 permissions:
   contents: read
 
 jobs:
   backend:
-    name: Backend (pytest)
+    name: Backend (calidad)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -20,14 +22,24 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Actualizar pip
+        run: python -m pip install --upgrade pip
       - name: Instalar dependencias
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements-dev.txt
+      - name: Ejecutar Ruff
+        run: ruff check
+      - name: Comprobar formato
+        run: ruff format --check
       - name: Ejecutar pruebas
         run: pytest
+      - name: Auditar dependencias
+        run: pip-audit
 
   frontend:
-    name: Frontend (ESLint)
+    name: Frontend (calidad)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,3 +57,9 @@ jobs:
         run: npm ci
       - name: Ejecutar ESLint
         run: npm run lint
+      - name: Compilar frontend
+        env:
+          VITE_API_URL: http://localhost:8000
+        run: npm run build
+      - name: Auditar dependencias
+        run: npm audit --audit-level=high
