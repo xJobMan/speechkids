@@ -1,7 +1,9 @@
 import argparse
 import csv
+import math
 import re
 import sys
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +21,12 @@ CONSENT_NOTICE = (
     "el hablante dio su consentimiento"
 )
 
+SILENCE_PEAK_THRESHOLD = 0.02
+SATURATION_PEAK_THRESHOLD = 0.99
+MIN_DURATION_S = 0.3
+MAX_DURATION_S = 6.0
+SILENCE_MESSAGE = "Audio casi silencioso: revisa el micrófono"
+
 PLAN_COLUMNS = (
     "palabra_objetivo",
     "produccion_real",
@@ -26,7 +34,7 @@ PLAN_COLUMNS = (
     "fonema",
     "error_esperado",
 )
-MANIFEST_COLUMNS = (
+LEGACY_MANIFEST_COLUMNS = (
     "speaker_id",
     "archivo",
     "palabra_objetivo",
@@ -35,6 +43,7 @@ MANIFEST_COLUMNS = (
     "fonema_objetivo",
     "error_esperado",
 )
+MANIFEST_COLUMNS = LEGACY_MANIFEST_COLUMNS + ("duracion_s", "pico_dbfs")
 SPEAKER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 
 InputFn = Callable[[str], str]
@@ -53,6 +62,27 @@ class PlanEntry:
     error_esperado: str
 
 
+@dataclass(frozen=True)
+class AudioMetrics:
+    duration_s: float
+    peak: float
+    peak_dbfs: float
+
+
+@dataclass(frozen=True)
+class AudioAssessment:
+    metrics: AudioMetrics
+    blocked: bool
+    messages: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class InputDevice:
+    index: int
+    name: str
+    max_input_channels: int
+
+
 def validate_speaker_id(speaker_id: str) -> str:
     clean_id = speaker_id.strip()
     if not clean_id or not SPEAKER_ID_PATTERN.fullmatch(clean_id):
@@ -60,6 +90,23 @@ def validate_speaker_id(speaker_id: str) -> str:
             "ID de hablante no válido. Usa letras, números, guiones o guiones bajos (ej. S01)."
         )
     return clean_id
+
+
+def ascii_slug(text: str) -> str:
+    normalized = unicodedata.normalize("NFKD", text)
+    ascii_text = normalized.encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", ascii_text).strip("_")
+    if not slug:
+        raise ValueError(
+            f"No se pudo generar un nombre de archivo seguro para '{text}'."
+        )
+    return slug
+
+
+def audio_filename(entry: PlanEntry) -> str:
+    return (
+        f"{ascii_slug(entry.palabra_objetivo)}_{ascii_slug(entry.produccion_real)}.wav"
+    )
 
 
 def load_plan(plan_path: Path = PLAN_PATH) -> list[PlanEntry]:
@@ -73,6 +120,7 @@ def load_plan(plan_path: Path = PLAN_PATH) -> list[PlanEntry]:
 
         entries: list[PlanEntry] = []
         seen: set[tuple[str, str]] = set()
+        seen_filenames: set[str] = set()
         for line_number, row in enumerate(reader, start=2):
             values = {
                 column: (row.get(column) or "").strip() for column in PLAN_COLUMNS
@@ -84,16 +132,20 @@ def load_plan(plan_path: Path = PLAN_PATH) -> list[PlanEntry]:
                 raise ValueError(
                     f"El plan repite la grabación {key[0]}_{key[1]} en la fila {line_number}."
                 )
+            entry = PlanEntry(**values)
+            filename_key = audio_filename(entry).casefold()
+            if filename_key in seen_filenames:
+                raise ValueError(
+                    "El plan produce un nombre de archivo duplicado: "
+                    f"{audio_filename(entry)} en la fila {line_number}."
+                )
             seen.add(key)
-            entries.append(PlanEntry(**values))
+            seen_filenames.add(filename_key)
+            entries.append(entry)
 
     if not entries:
         raise ValueError("El plan de grabación no contiene filas.")
     return entries
-
-
-def audio_filename(entry: PlanEntry) -> str:
-    return f"{entry.palabra_objetivo}_{entry.produccion_real}.wav"
 
 
 def audio_relative_path(speaker_id: str, entry: PlanEntry) -> str:
@@ -110,7 +162,11 @@ def manifest_path_for(data_dir: Path) -> Path:
     return Path(data_dir) / MANIFEST_FILENAME
 
 
-def build_manifest_row(speaker_id: str, entry: PlanEntry) -> dict[str, str]:
+def build_manifest_row(
+    speaker_id: str,
+    entry: PlanEntry,
+    metrics: AudioMetrics | None = None,
+) -> dict[str, str]:
     return {
         "speaker_id": validate_speaker_id(speaker_id),
         "archivo": audio_relative_path(speaker_id, entry),
@@ -119,6 +175,8 @@ def build_manifest_row(speaker_id: str, entry: PlanEntry) -> dict[str, str]:
         "categoria": entry.categoria,
         "fonema_objetivo": entry.fonema,
         "error_esperado": entry.error_esperado,
+        "duracion_s": f"{metrics.duration_s:.2f}" if metrics else "",
+        "pico_dbfs": f"{metrics.peak_dbfs:.1f}" if metrics else "",
     }
 
 
@@ -132,7 +190,9 @@ def load_manifest(manifest_path: Path) -> list[dict[str, str]]:
         if reader.fieldnames is None:
             return []
         missing = [
-            column for column in MANIFEST_COLUMNS if column not in reader.fieldnames
+            column
+            for column in LEGACY_MANIFEST_COLUMNS
+            if column not in reader.fieldnames
         ]
         if missing:
             raise ValueError(f"Faltan columnas en el manifest: {', '.join(missing)}.")
@@ -188,13 +248,19 @@ def sync_manifest_with_disk(
     clean_id = validate_speaker_id(speaker_id)
     existing_entries: list[PlanEntry] = []
     existing_rows: list[dict[str, str]] = []
+    all_rows = load_manifest(manifest_path)
+    existing_by_key = {(row["speaker_id"], row["archivo"]): row for row in all_rows}
 
     for entry in entries:
         if audio_path(data_dir, clean_id, entry).is_file():
             existing_entries.append(entry)
-            existing_rows.append(build_manifest_row(clean_id, entry))
+            row = build_manifest_row(clean_id, entry)
+            previous_row = existing_by_key.get((row["speaker_id"], row["archivo"]))
+            if previous_row:
+                row["duracion_s"] = previous_row["duracion_s"]
+                row["pico_dbfs"] = previous_row["pico_dbfs"]
+            existing_rows.append(row)
 
-    all_rows = load_manifest(manifest_path)
     other_rows = [row for row in all_rows if row["speaker_id"] != clean_id]
     updated_rows = other_rows + existing_rows
     updated_rows.sort(key=lambda row: row["speaker_id"])
@@ -202,6 +268,114 @@ def sync_manifest_with_disk(
     if Path(manifest_path).exists() or updated_rows:
         write_manifest(manifest_path, updated_rows)
     return existing_entries
+
+
+def analyze_audio(audio: Any, sample_rate: int = SAMPLE_RATE) -> AudioMetrics:
+    sample_count = len(audio)
+    peak = 0.0
+    for sample in audio:
+        value = abs(float(sample))
+        if value > peak:
+            peak = min(value, 1.0)
+    if sample_count == 0 or sample_rate <= 0:
+        duration_s = 0.0
+    else:
+        duration_s = sample_count / sample_rate
+    peak_dbfs = 20.0 * math.log10(peak) if peak > 0 else float("-inf")
+    return AudioMetrics(duration_s=duration_s, peak=peak, peak_dbfs=peak_dbfs)
+
+
+def format_metrics_line(metrics: AudioMetrics) -> str:
+    return f"Duración {metrics.duration_s:.1f} s · pico {metrics.peak_dbfs:.0f} dBFS"
+
+
+def assess_audio(metrics: AudioMetrics) -> AudioAssessment:
+    blocked = metrics.peak < SILENCE_PEAK_THRESHOLD
+    messages: list[str] = []
+    if blocked:
+        messages.append(SILENCE_MESSAGE)
+    if metrics.peak >= SATURATION_PEAK_THRESHOLD:
+        messages.append("Advertencia: audio saturado (pico >= 0.99).")
+    if metrics.duration_s < MIN_DURATION_S:
+        messages.append("Advertencia: duración menor que 0.3 s.")
+    if metrics.duration_s > MAX_DURATION_S:
+        messages.append("Advertencia: duración mayor que 6 s.")
+    return AudioAssessment(metrics=metrics, blocked=blocked, messages=tuple(messages))
+
+
+def list_input_devices() -> list[InputDevice]:
+    import sounddevice as sd
+
+    devices: list[InputDevice] = []
+    for index, info in enumerate(sd.query_devices()):
+        channels = int(info["max_input_channels"])
+        if channels > 0:
+            devices.append(
+                InputDevice(
+                    index=index,
+                    name=str(info["name"]),
+                    max_input_channels=channels,
+                )
+            )
+    return devices
+
+
+def format_input_devices(devices: Sequence[InputDevice]) -> str:
+    if not devices:
+        return "No hay dispositivos de entrada disponibles."
+    return "\n".join(
+        f"{device.index}: {device.name} ({device.max_input_channels} canal(es))"
+        for device in devices
+    )
+
+
+def resolve_input_device(selector: str | int | None = None) -> InputDevice:
+    import sounddevice as sd
+
+    devices = list_input_devices()
+    if not devices:
+        raise ValueError("No hay dispositivos de entrada disponibles.")
+
+    if selector is None:
+        default_device = sd.default.device
+        default_input = (
+            default_device[0]
+            if isinstance(default_device, (list, tuple))
+            or hasattr(default_device, "__getitem__")
+            else default_device
+        )
+        if default_input is not None:
+            for device in devices:
+                if device.index == int(default_input):
+                    return device
+        raise ValueError(
+            "No hay dispositivo de entrada predeterminado; usa --device o --list-devices."
+        )
+
+    selector_text = str(selector).strip()
+    if not selector_text:
+        raise ValueError("El dispositivo de entrada no puede estar vacío.")
+    if isinstance(selector, int) or selector_text.isdigit():
+        device_id = int(selector_text)
+        for device in devices:
+            if device.index == device_id:
+                return device
+        raise ValueError(f"No existe un dispositivo de entrada con id {device_id}.")
+
+    query = selector_text.casefold()
+    exact = [device for device in devices if device.name.casefold() == query]
+    if exact:
+        return exact[0]
+    partial = [device for device in devices if query in device.name.casefold()]
+    if len(partial) == 1:
+        return partial[0]
+    if not partial:
+        raise ValueError(
+            f"No se encontró ningún dispositivo de entrada que coincida con '{selector_text}'."
+        )
+    raise ValueError(
+        f"El nombre '{selector_text}' es ambiguo; usa --list-devices y el id."
+    )
 
 
 def require_consent(
@@ -213,7 +387,7 @@ def require_consent(
     return answer.strip().lower() in {"s", "si", "sí"}
 
 
-def record_until_enter(input_fn: InputFn = input) -> Any:
+def record_until_enter(input_fn: InputFn = input, device: int | None = None) -> Any:
     import numpy as np
     import sounddevice as sd
 
@@ -234,6 +408,7 @@ def record_until_enter(input_fn: InputFn = input) -> Any:
         channels=CHANNELS,
         dtype="float32",
         callback=callback,
+        device=device,
     ):
         input_fn("Grabando... pulsa Enter para detener. ")
 
@@ -259,16 +434,28 @@ def play_audio(path: Path) -> None:
     sd.wait()
 
 
-def _ask_save_choice(input_fn: InputFn, output_fn: OutputFn) -> str:
+def _ask_save_choice(
+    input_fn: InputFn,
+    output_fn: OutputFn,
+    *,
+    allow_save: bool = True,
+) -> str:
+    allowed = {"", "r", "s"} if allow_save else {"r", "s"}
+    prompt = (
+        "[Enter] guardar | [r] repetir | [s] saltar: "
+        if allow_save
+        else "[r] repetir | [s] saltar: "
+    )
     while True:
-        choice = (
-            input_fn("[Enter] guardar | [r] repetir | [s] saltar: ").strip().lower()
-        )
-        if choice in {"", "r", "s"}:
+        choice = input_fn(prompt).strip().lower()
+        if choice in allowed:
             return choice
-        output_fn(
-            "Opción no válida. Pulsa Enter para guardar, r para repetir o s para saltar."
-        )
+        if allow_save:
+            output_fn(
+                "Opción no válida. Pulsa Enter para guardar, r para repetir o s para saltar."
+            )
+        else:
+            output_fn("Opción no válida. Pulsa r para repetir o s para saltar.")
 
 
 def process_entry(
@@ -298,6 +485,12 @@ def process_entry(
             output_fn("No se capturó audio; no se guardó la grabación.")
             return "error"
 
+        metrics = analyze_audio(audio)
+        assessment = assess_audio(metrics)
+        output_fn(format_metrics_line(metrics))
+        for message in assessment.messages:
+            output_fn(message)
+
         try:
             write_fn(temp_path, audio)
         except Exception as exc:  # noqa: BLE001
@@ -311,7 +504,11 @@ def process_entry(
             output_fn(f"No se pudo reproducir la grabación: {exc}")
 
         try:
-            choice = _ask_save_choice(input_fn, output_fn)
+            choice = _ask_save_choice(
+                input_fn,
+                output_fn,
+                allow_save=not assessment.blocked,
+            )
             if choice == "r":
                 continue
             if choice == "s":
@@ -319,7 +516,10 @@ def process_entry(
                 return "skipped"
 
             temp_path.replace(target_path)
-            upsert_manifest_rows(manifest_path, [build_manifest_row(clean_id, entry)])
+            upsert_manifest_rows(
+                manifest_path,
+                [build_manifest_row(clean_id, entry, metrics)],
+            )
             output_fn(f"Guardado: {audio_relative_path(clean_id, entry)}")
             return "saved"
         finally:
@@ -333,11 +533,17 @@ def run_session(
     data_dir: Path = DATA_DIR,
     input_fn: InputFn = input,
     output_fn: OutputFn = print,
-    record_fn: RecordFn = record_until_enter,
+    record_fn: RecordFn | None = None,
     play_fn: PlayFn = play_audio,
     write_fn: WriteFn = write_wav,
+    device: int | None = None,
 ) -> dict[str, int]:
     clean_id = validate_speaker_id(speaker_id)
+    if record_fn is None:
+
+        def record_fn(prompt: str) -> Any:
+            return record_until_enter(prompt, device=device)
+
     entries = load_plan(plan_path)
     manifest_path = manifest_path_for(data_dir)
     completed = sync_manifest_with_disk(data_dir, manifest_path, clean_id, entries)
@@ -401,7 +607,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         nargs="?",
         help="ID del hablante (ej. S01).",
     )
+    parser.add_argument(
+        "--list-devices",
+        action="store_true",
+        help="Lista los dispositivos de entrada disponibles y sale.",
+    )
+    parser.add_argument(
+        "--device",
+        help="ID o nombre del dispositivo de entrada que se usará para grabar.",
+    )
     args = parser.parse_args(argv)
+
+    if args.list_devices:
+        try:
+            print(format_input_devices(list_input_devices()))
+        except Exception as exc:  # noqa: BLE001
+            print(f"Error al listar dispositivos: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
     raw_speaker_id = args.speaker_id or input("ID del hablante (ej. S01): ")
 
     try:
@@ -409,6 +633,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
+
+    try:
+        device = resolve_input_device(args.device)
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        print(f"Error al seleccionar el micrófono: {exc}", file=sys.stderr)
+        return 2
+    print(f"Dispositivo de entrada: {device.name} (id {device.index})")
 
     if not require_consent():
         print(
@@ -418,7 +649,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     try:
-        run_session(speaker_id)
+        run_session(speaker_id, device=device.index)
     except (EOFError, KeyboardInterrupt):
         print(
             "\nSesión interrumpida; las grabaciones guardadas se conservan.",
