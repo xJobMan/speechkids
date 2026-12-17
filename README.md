@@ -1,6 +1,6 @@
 # SpeechKids AI
 
-Aplicación web de apoyo a la terapia del habla infantil. Este repositorio contiene los cimientos del proyecto (Fase 0): backend FastAPI con `GET /health`, frontend React + Vite con una pantalla inicial y configuración de calidad continua.
+Aplicación web de apoyo a la terapia del habla infantil. Este repositorio contiene los cimientos del proyecto: backend FastAPI con `GET /health`, frontend React + Vite con una pantalla inicial y configuración de calidad continua.
 
 Consulta la especificación funcional en [`docs/SPEC.md`](docs/SPEC.md).
 
@@ -12,7 +12,7 @@ speechkids/
 ├─ frontend/         # React + Vite, ESLint
 ├─ docs/             # Especificación y notas de decisión
 ├─ .github/          # Integración continua
-└─ README.md, AGENTS.md, .gitignore
+└─ README.md, AGENTS.md, .gitignore, .gitattributes
 ```
 
 ## Requisitos
@@ -38,9 +38,11 @@ source .venv/Scripts/activate
 py -3.13 -m venv .venv
 .venv\Scripts\Activate.ps1
 
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
 cp .env.example .env             # Windows CMD: copy .env.example .env
 ```
+
+`requirements.txt` contiene solo las dependencias de ejecución (FastAPI, Uvicorn y pydantic-settings). Para desarrollo, pruebas, lint y auditoría se usa `requirements-dev.txt`, que incluye las dependencias de ejecución más `pytest`, `httpx2`, `ruff` y `pip-audit`.
 
 Variables de entorno del backend (archivo `backend/.env`):
 
@@ -48,7 +50,9 @@ Variables de entorno del backend (archivo `backend/.env`):
 |---|---|---|
 | `APP_NAME` | Nombre mostrado por la API | `SpeechKids AI` |
 | `APP_ENV` | Entorno de ejecución | `development` |
-| `CORS_ORIGINS` | Orígenes permitidos, en formato de lista JSON | `["http://localhost:5173"]` |
+| `CORS_ORIGINS` | Orígenes permitidos: lista JSON o valores separados por comas | `["http://localhost:5173"]` o `http://localhost:5173,http://localhost:3000` |
+
+`CORS_ORIGINS` admite ambos formatos. Los únicos métodos permitidos son `GET`, `POST`, `DELETE` y `OPTIONS`, y las únicas cabeceras permitidas son `Authorization` y `Content-Type`. No se admite el comodín `*`.
 
 Ejecutar el servidor:
 
@@ -63,10 +67,13 @@ curl http://localhost:8000/health
 # {"status":"ok"}
 ```
 
-Ejecutar las pruebas:
+Ejecutar pruebas, lint, formato y auditoría de dependencias:
 
 ```bash
 pytest
+ruff check
+ruff format --check
+pip-audit
 ```
 
 ## Frontend
@@ -91,20 +98,23 @@ npm run dev
 
 La pantalla inicial muestra únicamente el título «SpeechKids AI».
 
-Ejecutar ESLint y comprobar la compilación:
+Ejecutar ESLint, compilar y auditar dependencias:
 
 ```bash
 npm run lint
 npm run build
+npm audit --audit-level=high
 ```
+
+`VITE_API_URL` es obligatoria: `npm run build` falla con un mensaje claro si no está definida en el entorno o en `frontend/.env`. La aplicación también valida la variable en tiempo de ejecución.
 
 ## Integración continua
 
-El flujo de GitHub Actions (`.github/workflows/ci.yml`) se ejecuta en cada `push`:
+El flujo de GitHub Actions (`.github/workflows/ci.yml`) se ejecuta en cada `push` y `pull_request`:
 
-- Backend: instala `backend/requirements.txt` y ejecuta `pytest`.
-- Frontend: instala con `npm ci` y ejecuta `npm run lint`.
+- Backend: instala `backend/requirements-dev.txt` y ejecuta `ruff check`, `ruff format --check`, `pytest` y `pip-audit`.
+- Frontend: instala con `npm ci`, ejecuta `npm run lint`, compila con `VITE_API_URL` de ejemplo y ejecuta `npm audit --audit-level=high`.
 
 ## Decisiones
 
-Las notas de decisión se guardan en [`docs/decisiones/`](docs/decisiones/) usando la plantilla [`plantilla.md`](docs/decisiones/plantilla.md).
+Las notas de decisión se guardan en [`docs/decisiones/`](docs/decisiones/) usando la plantilla [`plantilla.md`](docs/decisiones/plantilla.md). Las herramientas y dependencias añadidas se documentan en [`docs/decisiones/0001-herramientas-de-calidad-backend.md`](docs/decisiones/0001-herramientas-de-calidad-backend.md).
