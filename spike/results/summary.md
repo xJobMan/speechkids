@@ -5,7 +5,7 @@
 - Hablantes evaluados: S01 (28), S02 (28), S03 (28), S04 (27), S07 (28)
 - Pico de RAM del proceso: 882.6 MB
 - Entradas del manifest sin audio local ignoradas: 28 (S20: 28).
-- Hablantes con menos de 28 grabaciones: S04: 27, S20: 0.
+- Hablantes con menos de 28 grabaciones en la ronda 1 (evaluación original): S04: 27, S20: 0.
 
 ## Entorno
 
