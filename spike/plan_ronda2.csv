@@ -1,0 +1,31 @@
+palabra_objetivo,produccion_real,categoria,fonema_objetivo,error_esperado,lexicalidad
+libro,libro,correcto,R,-,-
+libro,libo,omision,R,r omitida,pseudopalabra
+gracias,gracias,correcto,R,-,-
+gracias,gacias,omision,R,r omitida,pseudopalabra
+dragón,dragón,correcto,R,-,-
+dragón,dagón,omision,R,r omitida,pseudopalabra
+cuaderno,cuaderno,correcto,R,-,-
+cuaderno,cuadeno,omision,R,r omitida,pseudopalabra
+regalo,regalo,correcto,R,-,-
+regalo,legalo,sustitucion,R,r->l,pseudopalabra
+ropa,ropa,correcto,R,-,-
+ropa,lopa,sustitucion,R,r->l,pseudopalabra
+pirata,pirata,correcto,R,-,-
+pirata,pilata,sustitucion,R,r->l,pseudopalabra
+papel,papel,correcto,L,-,-
+papel,pape,omision,L,l omitida,pseudopalabra
+globo,globo,correcto,L,-,-
+globo,grobo,sustitucion,L,l->r,pseudopalabra
+lápiz,lápiz,correcto,L,-,-
+lápiz,rápiz,sustitucion,L,l->r,pseudopalabra
+pelota,pelota,correcto,L,-,-
+pelota,pedota,sustitucion,L,l->d,pseudopalabra
+escuela,escuela,correcto,S,-,-
+escuela,ecuela,omision,S,s omitida,pseudopalabra
+isla,isla,correcto,S,-,-
+isla,ila,omision,S,s omitida,pseudopalabra
+zapato,zapato,correcto,S,-,-
+zapato,tapato,sustitucion,S,s->t,pseudopalabra
+sandía,sandía,correcto,S,-,-
+sandía,tandía,sustitucion,S,s->t,pseudopalabra

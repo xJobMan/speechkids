@@ -5,6 +5,7 @@ from eval.metrics import (
     compute_metrics,
     grouped_metrics,
     percentile,
+    wilson_interval,
 )
 
 
@@ -18,6 +19,7 @@ def _row(
     speaker_id: str = "S01",
     fonema_objetivo: str = "R",
     categoria: str = "sustitucion",
+    lexicalidad: str = "palabra",
     latencia_s: float = 0.5,
 ) -> EvaluationRow:
     return EvaluationRow(
@@ -27,6 +29,7 @@ def _row(
         produccion_real=produccion_real,
         categoria=categoria,
         fonema_objetivo=fonema_objetivo,
+        lexicalidad=lexicalidad,
         texto_reconocido=texto_normalizado,
         texto_normalizado=texto_normalizado,
         cer=0.0 if decision == "acierto" else 1.0,
@@ -146,3 +149,62 @@ def test_grouped_metrics_by_fonema_and_category() -> None:
 def test_percentile_interpolates() -> None:
     assert percentile([1.0, 2.0, 3.0, 4.0, 5.0], 0.95) == pytest.approx(4.8)
     assert percentile([], 0.5) is None
+
+
+def test_wilson_interval_known_cases() -> None:
+    assert wilson_interval(0, 0) is None
+    assert wilson_interval(0, 10) == pytest.approx((0.0, 0.27753), abs=1e-5)
+    assert wilson_interval(10, 10) == pytest.approx((0.72247, 1.0), abs=1e-5)
+    assert wilson_interval(5, 10) == pytest.approx((0.23659, 0.76341), abs=1e-5)
+    assert wilson_interval(3, 75) == pytest.approx((0.01370, 0.11113), abs=1e-4)
+    with pytest.raises(ValueError, match="successes"):
+        wilson_interval(2, 1)
+
+
+def test_summary_includes_wilson_and_distinct_accepted_error_items() -> None:
+    rows = [
+        _row(
+            es_correcto=True,
+            decision="acierto",
+            texto_normalizado="rata",
+            lexicalidad="-",
+        ),
+        _row(
+            es_correcto=False,
+            decision="acierto",
+            texto_normalizado="rata",
+            palabra_objetivo="rata",
+            produccion_real="lata",
+            speaker_id="S01",
+        ),
+        _row(
+            es_correcto=False,
+            decision="acierto",
+            texto_normalizado="rata",
+            palabra_objetivo="rata",
+            produccion_real="lata",
+            speaker_id="S02",
+        ),
+        _row(
+            es_correcto=False,
+            decision="acierto",
+            texto_normalizado="caracol",
+            palabra_objetivo="caracol",
+            produccion_real="caraco",
+            speaker_id="S01",
+            lexicalidad="pseudopalabra",
+        ),
+        _row(es_correcto=False, decision="error", texto_normalizado="lata"),
+    ]
+
+    summary = compute_metrics(rows)
+
+    assert summary.far == pytest.approx(3 / 4)
+    assert summary.far_ic95 == wilson_interval(3, 4)
+    assert summary.frr == 0.0
+    assert summary.frr_ic95 == wilson_interval(0, 1)
+    assert summary.errores_aceptados == 3
+    assert summary.items_error_aceptados == 2
+    by_lexicalidad = grouped_metrics(rows, lambda row: row.lexicalidad)
+    assert by_lexicalidad["palabra"].n == 3
+    assert by_lexicalidad["pseudopalabra"].n == 1

@@ -12,6 +12,7 @@ if __package__ in {None, ""}:
 from eval.dataset import (
     Recording,
     count_by_speaker,
+    expected_recordings_per_speaker,
     incomplete_speakers,
     load_manifest,
     missing_audio,
@@ -37,6 +38,7 @@ CSV_COLUMNS = (
     "produccion_real",
     "categoria",
     "fonema_objetivo",
+    "lexicalidad",
     "texto_reconocido",
     "texto_normalizado",
     "cer",
@@ -87,6 +89,7 @@ def write_results_csv(path: Path, rows: Sequence[EvaluationRow]) -> None:
                     "produccion_real": row.produccion_real,
                     "categoria": row.categoria,
                     "fonema_objetivo": row.fonema_objetivo,
+                    "lexicalidad": row.lexicalidad,
                     "texto_reconocido": row.texto_reconocido,
                     "texto_normalizado": row.texto_normalizado,
                     "cer": f"{row.cer:.6f}",
@@ -142,12 +145,16 @@ def prepare_dataset(
         print(f"Aviso: {note}")
         notes.append(note)
 
-    incomplete = incomplete_speakers(counts)
+    expected = expected_recordings_per_speaker()
+    incomplete = incomplete_speakers(counts, expected=expected)
     if incomplete:
         details = ", ".join(
             f"{speaker_id}: {count}" for speaker_id, count in incomplete.items()
         )
-        note = f"Hablantes con menos de 28 grabaciones: {details}."
+        note = (
+            f"Hablantes con menos de {expected} grabaciones "
+            f"(unión de planes): {details}."
+        )
         print(f"Aviso: {note}")
         notes.append(note)
 
@@ -204,6 +211,7 @@ def run_evaluation(
                     produccion_real=recording.produccion_real,
                     categoria=recording.categoria,
                     fonema_objetivo=recording.fonema_objetivo,
+                    lexicalidad=recording.lexicalidad,
                     texto_reconocido=output.text,
                     texto_normalizado=evaluated.texto_normalizado,
                     cer=evaluated.cer,
@@ -254,7 +262,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--allow-incomplete",
         action="store_true",
-        help="Permite continuar si faltan audios o algún hablante tiene menos de 28.",
+        help=(
+            "Permite continuar si faltan audios o algún hablante no tiene todas "
+            "las grabaciones de la unión de planes."
+        ),
     )
     parser.add_argument(
         "--out",
