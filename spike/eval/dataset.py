@@ -1,8 +1,15 @@
 import csv
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+BASE_DIR = Path(__file__).resolve().parents[1]
+DEFAULT_PLAN_PATHS = (
+    BASE_DIR / "plan_grabacion.csv",
+    BASE_DIR / "plan_ronda2.csv",
+)
+PLAN_REQUIRED_COLUMNS = ("palabra_objetivo", "produccion_real")
 REQUIRED_COLUMNS = (
     "speaker_id",
     "archivo",
@@ -11,9 +18,9 @@ REQUIRED_COLUMNS = (
     "categoria",
     "fonema_objetivo",
     "error_esperado",
+    "lexicalidad",
 )
 EXCLUDED_SPEAKERS = frozenset({"S00"})
-EXPECTED_RECORDINGS_PER_SPEAKER = 28
 
 
 @dataclass(frozen=True)
@@ -25,11 +32,57 @@ class Recording:
     categoria: str
     fonema_objetivo: str
     error_esperado: str
+    lexicalidad: str
     audio_path: Path
 
     @property
     def es_correcto(self) -> bool:
         return self.categoria == "correcto"
+
+
+def load_plan_pairs(
+    plan_paths: Sequence[Path] = DEFAULT_PLAN_PATHS,
+) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for plan_path in plan_paths:
+        with Path(plan_path).open("r", encoding="utf-8", newline="") as plan_file:
+            reader = csv.DictReader(plan_file)
+            if reader.fieldnames is None:
+                raise ValueError(
+                    f"El plan está vacío o no tiene cabecera: {plan_path}."
+                )
+            missing = [
+                column
+                for column in PLAN_REQUIRED_COLUMNS
+                if column not in reader.fieldnames
+            ]
+            if missing:
+                raise ValueError(
+                    f"Faltan columnas en el plan {plan_path}: {', '.join(missing)}."
+                )
+            for line_number, row in enumerate(reader, start=2):
+                values = tuple(
+                    (row.get(column) or "").strip() for column in PLAN_REQUIRED_COLUMNS
+                )
+                if not all(values):
+                    raise ValueError(
+                        f"La fila {line_number} de {plan_path} está incompleta."
+                    )
+                pair = (values[0], values[1])
+                if pair not in seen:
+                    seen.add(pair)
+                    pairs.append(pair)
+    return pairs
+
+
+def expected_recordings_per_speaker(
+    plan_paths: Sequence[Path] = DEFAULT_PLAN_PATHS,
+) -> int:
+    return len(load_plan_pairs(plan_paths))
+
+
+EXPECTED_RECORDINGS_PER_SPEAKER = expected_recordings_per_speaker()
 
 
 def load_manifest(
@@ -73,6 +126,7 @@ def load_manifest(
                     categoria=values["categoria"],
                     fonema_objetivo=values["fonema_objetivo"],
                     error_esperado=values["error_esperado"],
+                    lexicalidad=values["lexicalidad"],
                     audio_path=base_dir / archivo,
                 )
             )
@@ -90,8 +144,12 @@ def missing_audio(recordings: list[Recording]) -> list[Recording]:
 
 def incomplete_speakers(
     counts: dict[str, int],
-    expected: int = EXPECTED_RECORDINGS_PER_SPEAKER,
+    expected: int | None = None,
+    plan_paths: Sequence[Path] | None = None,
 ) -> dict[str, int]:
+    if expected is None:
+        paths = DEFAULT_PLAN_PATHS if plan_paths is None else plan_paths
+        expected = expected_recordings_per_speaker(paths)
     return {
         speaker_id: count
         for speaker_id, count in sorted(counts.items())

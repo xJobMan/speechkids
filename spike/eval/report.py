@@ -12,6 +12,7 @@ from eval.system_info import format_bytes
 
 FONEMA_ORDER = ("R", "S", "L", "Neutro")
 CATEGORY_ORDER = ("sustitucion", "omision")
+LEXICALIDAD_ORDER = ("-", "palabra", "pseudopalabra")
 EXAMPLE_PRIORITY = {"autocorregido": 0, "fiel": 1, "otro": 2}
 EXAMPLE_LABELS = {
     "autocorregido": "autocorregido",
@@ -24,6 +25,18 @@ def format_rate(value: float | None) -> str:
     if value is None:
         return "—"
     return f"{value * 100:.1f} %"
+
+
+def format_rate_with_interval(
+    value: float | None,
+    interval: tuple[float, float] | None,
+) -> str:
+    if value is None:
+        return "—"
+    if interval is None:
+        return format_rate(value)
+    lower, upper = interval
+    return f"{format_rate(value)} [{lower * 100:.1f}–{upper * 100:.1f}]"
 
 
 def format_seconds(value: float | None) -> str:
@@ -82,14 +95,16 @@ def _main_table(results_by_engine: Mapping[str, Sequence[EvaluationRow]]) -> lis
         "Motor",
         "N",
         "Errores reales",
-        "FAR",
-        "FRR",
+        "FAR (IC 95 %)",
+        "FRR (IC 95 %)",
         "Precisión",
         "Recall",
         "Exactitud",
         "Autocorrección",
         "Fiel",
         "Otros",
+        "Ítems de error aceptados",
+        "Grabaciones de error aceptadas",
         "Latencia mediana (s)",
         "Latencia p95 (s)",
     ]
@@ -99,7 +114,23 @@ def _main_table(results_by_engine: Mapping[str, Sequence[EvaluationRow]]) -> lis
     ]
     for engine_name, rows in results_by_engine.items():
         summary = compute_metrics(rows)
-        cells = [engine_name, *_metrics_cells(summary)]
+        cells = [
+            engine_name,
+            str(summary.n),
+            str(summary.errores_reales),
+            format_rate_with_interval(summary.far, summary.far_ic95),
+            format_rate_with_interval(summary.frr, summary.frr_ic95),
+            format_rate(summary.precision),
+            format_rate(summary.recall),
+            format_rate(summary.exactitud),
+            format_rate(summary.tasa_autocorreccion),
+            format_rate(summary.tasa_fiel),
+            format_rate(summary.tasa_otros),
+            str(summary.items_error_aceptados),
+            str(summary.errores_aceptados),
+            format_seconds(summary.latencia_mediana_s),
+            format_seconds(summary.latencia_p95_s),
+        ]
         lines.append("| " + " | ".join(cells) + " |")
     return lines
 
@@ -250,6 +281,15 @@ def render_summary(
             "Categoría",
             lambda row: row.categoria,
             CATEGORY_ORDER,
+        )
+    )
+    lines.extend(
+        _breakdown_table(
+            results_by_engine,
+            "Por lexicalidad",
+            "Lexicalidad",
+            lambda row: row.lexicalidad,
+            LEXICALIDAD_ORDER,
         )
     )
     lines.extend(

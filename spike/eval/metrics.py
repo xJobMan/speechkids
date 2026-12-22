@@ -1,8 +1,11 @@
+import math
 import statistics
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from eval.normalize import normalize_text
+
+WILSON_Z_95 = 1.959963984540054
 
 
 @dataclass(frozen=True)
@@ -13,6 +16,7 @@ class EvaluationRow:
     produccion_real: str
     categoria: str
     fonema_objetivo: str
+    lexicalidad: str
     texto_reconocido: str
     texto_normalizado: str
     cer: float
@@ -50,12 +54,36 @@ class MetricsSummary:
     otros_n: int
     latencia_mediana_s: float | None
     latencia_p95_s: float | None
+    far_ic95: tuple[float, float] | None = None
+    frr_ic95: tuple[float, float] | None = None
+    errores_aceptados: int = 0
+    items_error_aceptados: int = 0
 
 
 def safe_divide(numerator: float, denominator: float) -> float | None:
     if denominator == 0:
         return None
     return numerator / denominator
+
+
+def wilson_interval(
+    successes: int,
+    total: int,
+    z: float = WILSON_Z_95,
+) -> tuple[float, float] | None:
+    if total <= 0:
+        return None
+    if successes < 0 or successes > total:
+        raise ValueError("successes debe estar entre 0 y total.")
+    proportion = successes / total
+    denominator = 1 + z * z / total
+    center = (proportion + z * z / (2 * total)) / denominator
+    margin = (
+        z
+        * math.sqrt((proportion * (1 - proportion) + z * z / (4 * total)) / total)
+        / denominator
+    )
+    return max(0.0, center - margin), min(1.0, center + margin)
 
 
 def percentile(values: Sequence[float], fraction: float) -> float | None:
@@ -89,10 +117,14 @@ def compute_metrics(rows: Sequence[EvaluationRow]) -> MetricsSummary:
     correct = [row for row in rows if row.es_correcto]
 
     tp = sum(1 for row in errors if row.decision == "error")
-    fn = sum(1 for row in errors if row.decision == "acierto")
+    accepted_errors = [row for row in errors if row.decision == "acierto"]
+    fn = len(accepted_errors)
     fp = sum(1 for row in correct if row.decision == "error")
     tn = sum(1 for row in correct if row.decision == "acierto")
     confusion = ConfusionMatrix(tp=tp, fp=fp, fn=fn, tn=tn)
+    accepted_items = {
+        (row.palabra_objetivo, row.produccion_real) for row in accepted_errors
+    }
 
     autocorregidos = sum(
         1 for row in errors if autocorrection_kind(row) == "autocorregido"
@@ -119,6 +151,10 @@ def compute_metrics(rows: Sequence[EvaluationRow]) -> MetricsSummary:
         otros_n=otros,
         latencia_mediana_s=statistics.median(latencies) if latencies else None,
         latencia_p95_s=percentile(latencies, 0.95),
+        far_ic95=wilson_interval(fn, len(errors)),
+        frr_ic95=wilson_interval(fp, len(correct)),
+        errores_aceptados=fn,
+        items_error_aceptados=len(accepted_items),
     )
 
 

@@ -37,21 +37,23 @@ def _write_dataset(data_dir: Path, speaker_rows: int = 2) -> Path:
     lines = [
         (
             "speaker_id,archivo,palabra_objetivo,produccion_real,categoria,"
-            "fonema_objetivo,error_esperado,duracion_s,pico_dbfs"
+            "fonema_objetivo,error_esperado,lexicalidad,duracion_s,pico_dbfs"
         ),
-        "S00,audio/S00/rata_rata.wav,rata,rata,correcto,R,-,1.0,-10.0",
+        "S00,audio/S00/rata_rata.wav,rata,rata,correcto,R,-,-,1.0,-10.0",
     ]
     audio_names = ["mama_mama.wav", "rata_lata.wav"]
     expected_rows = [
-        ("mamá", "mamá", "correcto", "Neutro", "-"),
-        ("rata", "lata", "sustitucion", "R", "r->l"),
+        ("mamá", "mamá", "correcto", "Neutro", "-", "-"),
+        ("rata", "lata", "sustitucion", "R", "r->l", "palabra"),
     ]
     for index in range(speaker_rows):
-        palabra, produccion, categoria, fonema, error = expected_rows[index]
+        palabra, produccion, categoria, fonema, error, lexicalidad = expected_rows[
+            index
+        ]
         name = audio_names[index]
         lines.append(
             f"S01,audio/S01/{name},{palabra},{produccion},{categoria},"
-            f"{fonema},{error},1.0,-10.0"
+            f"{fonema},{error},{lexicalidad},1.0,-10.0"
         )
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -82,7 +84,7 @@ def test_prepare_dataset_requires_allow_incomplete(tmp_path: Path) -> None:
     assert prepared is not None
     recordings, notes = prepared
     assert len(recordings) == 2
-    assert any("menos de 28" in note for note in notes)
+    assert any("menos de 58" in note and "unión de planes" in note for note in notes)
 
 
 def test_prepare_dataset_ignores_missing_audio_with_note(tmp_path: Path) -> None:
@@ -90,7 +92,7 @@ def test_prepare_dataset_ignores_missing_audio_with_note(tmp_path: Path) -> None
     manifest = _write_dataset(data_dir, speaker_rows=2)
     with manifest.open("a", encoding="utf-8") as manifest_file:
         manifest_file.write(
-            "S02,audio/S02/perro_perro.wav,perro,perro,correcto,R,-,1.0,-10.0\n"
+            "S02,audio/S02/perro_perro.wav,perro,perro,correcto,R,-,-,1.0,-10.0\n"
         )
 
     prepared = prepare_dataset(data_dir, allow_incomplete=True)
@@ -141,12 +143,19 @@ def test_run_evaluation_with_fake_engine_writes_csv_and_summary(
         csv_rows = list(reader)
     assert len(csv_rows) == 2
     assert csv_rows[0]["texto_reconocido"] == "Mamá."
+    assert csv_rows[0]["lexicalidad"] == "-"
+    assert csv_rows[1]["lexicalidad"] == "palabra"
     assert csv_rows[0]["avg_logprob"] == "-0.500000"
     assert csv_rows[1]["decision"] == "acierto"
 
     summary = (out_dir / "summary.md").read_text(encoding="utf-8")
     assert "## Tabla principal" in summary
+    assert "FAR (IC 95 %)" in summary
+    assert "Ítems de error aceptados" in summary
+    assert "Grabaciones de error aceptadas" in summary
     assert "| fake |" in summary
+    assert "### Por lexicalidad" in summary
+    assert "| fake | palabra |" in summary
     assert "## Ejemplos reveladores" in summary
     assert "autocorregido" in summary
     assert any("Cargando motor fake" in message for message in status_messages)
