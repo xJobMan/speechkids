@@ -13,9 +13,10 @@ PLAN_PATH = Path(__file__).parent / "plan_grabacion.csv"
 
 def _write_small_plan(plan_path: Path) -> None:
     plan_path.write_text(
-        "palabra_objetivo,produccion_real,categoria,fonema,error_esperado\n"
-        "rata,rata,correcto,R,-\n"
-        "perro,perro,correcto,R,-\n",
+        "palabra_objetivo,produccion_real,categoria,fonema,error_esperado,"
+        "lexicalidad\n"
+        "rata,rata,correcto,R,-,-\n"
+        "perro,perro,correcto,R,-,-\n",
         encoding="utf-8",
     )
 
@@ -42,9 +43,21 @@ def test_load_plan_reads_all_rows_and_fields() -> None:
     entries = record.load_plan(PLAN_PATH)
 
     assert len(entries) == 28
-    assert entries[0] == record.PlanEntry("rata", "rata", "correcto", "R", "-")
-    assert entries[1] == record.PlanEntry("rata", "lata", "sustitucion", "R", "r->l")
-    assert entries[-1] == record.PlanEntry("gato", "gato", "correcto", "Neutro", "-")
+    assert entries[0] == record.PlanEntry("rata", "rata", "correcto", "R", "-", "-")
+    assert entries[1] == record.PlanEntry(
+        "rata", "lata", "sustitucion", "R", "r->l", "palabra"
+    )
+    assert entries[10] == record.PlanEntry(
+        "ferrocarril",
+        "fecocaril",
+        "omision",
+        "R",
+        "r omitida",
+        "pseudopalabra",
+    )
+    assert entries[-1] == record.PlanEntry(
+        "gato", "gato", "correcto", "Neutro", "-", "-"
+    )
     counts = {
         fonema: sum(1 for entry in entries if entry.fonema == fonema)
         for fonema in ("R", "S", "L", "Neutro")
@@ -72,9 +85,10 @@ def test_audio_filename_uses_ascii_without_accents() -> None:
 def test_load_plan_rejects_ascii_filename_collisions(tmp_path: Path) -> None:
     plan_path = tmp_path / "plan.csv"
     plan_path.write_text(
-        "palabra_objetivo,produccion_real,categoria,fonema,error_esperado\n"
-        "mamá,mamá,correcto,Neutro,-\n"
-        "mama,mama,correcto,Neutro,-\n",
+        "palabra_objetivo,produccion_real,categoria,fonema,error_esperado,"
+        "lexicalidad\n"
+        "mamá,mamá,correcto,Neutro,-,-\n"
+        "mama,mama,correcto,Neutro,-,-\n",
         encoding="utf-8",
     )
 
@@ -89,7 +103,7 @@ def test_invalid_speaker_id_is_rejected(speaker_id: str) -> None:
 
 
 def test_manifest_row_has_expected_columns_and_values() -> None:
-    entry = record.PlanEntry("rata", "lata", "sustitucion", "R", "r->l")
+    entry = record.PlanEntry("rata", "lata", "sustitucion", "R", "r->l", "palabra")
 
     row = record.build_manifest_row("S01", entry)
 
@@ -102,6 +116,7 @@ def test_manifest_row_has_expected_columns_and_values() -> None:
         "categoria": "sustitucion",
         "fonema_objetivo": "R",
         "error_esperado": "r->l",
+        "lexicalidad": "palabra",
         "duracion_s": "",
         "pico_dbfs": "",
     }
@@ -322,6 +337,7 @@ def test_load_manifest_accepts_legacy_columns_and_sync_preserves_metrics(
     legacy_rows = record.load_manifest(manifest_path)
     assert legacy_rows[0]["duracion_s"] == ""
     assert legacy_rows[0]["pico_dbfs"] == ""
+    assert legacy_rows[0]["lexicalidad"] == "-"
 
     record.write_manifest(
         manifest_path,
@@ -338,6 +354,7 @@ def test_load_manifest_accepts_legacy_columns_and_sync_preserves_metrics(
     rows = record.load_manifest(manifest_path)
     assert rows[0]["duracion_s"] == "1.25"
     assert rows[0]["pico_dbfs"] == "-6.0"
+    assert rows[0]["lexicalidad"] == "-"
 
 
 def test_run_session_resumes_without_rerecording(tmp_path: Path) -> None:
@@ -381,8 +398,9 @@ def test_run_session_resumes_without_rerecording(tmp_path: Path) -> None:
 def test_skip_does_not_mark_entry_as_done(tmp_path: Path) -> None:
     plan_path = tmp_path / "plan.csv"
     plan_path.write_text(
-        "palabra_objetivo,produccion_real,categoria,fonema,error_esperado\n"
-        "rata,rata,correcto,R,-\n",
+        "palabra_objetivo,produccion_real,categoria,fonema,error_esperado,"
+        "lexicalidad\n"
+        "rata,rata,correcto,R,-,-\n",
         encoding="utf-8",
     )
     data_dir = tmp_path / "data"
@@ -472,7 +490,7 @@ def test_main_prints_selected_device_and_passes_its_index(
     exit_code = record.main(["S01", "--device", "Micrófono USB"])
 
     assert exit_code == 0
-    assert calls == [("S01", {"device": 1})]
+    assert calls == [("S01", {"device": 1, "plan_path": record.PLAN_PATH})]
     output = capsys.readouterr().out
     assert "Dispositivo de entrada: Micrófono USB (id 1)" in output
 

@@ -33,7 +33,41 @@ PLAN_COLUMNS = (
     "categoria",
     "fonema",
     "error_esperado",
+    "lexicalidad",
 )
+VALID_LEXICALIDADES = frozenset({"-", "palabra", "pseudopalabra"})
+LEXICALIDAD_BY_KEY = {
+    ("rata", "lata"): "palabra",
+    ("rata", "data"): "palabra",
+    ("rata", "ata"): "palabra",
+    ("perro", "pero"): "palabra",
+    ("perro", "pelo"): "palabra",
+    ("carro", "calo"): "palabra",
+    ("luna", "runa"): "palabra",
+    ("luna", "una"): "palabra",
+    ("lobo", "robo"): "palabra",
+    ("ferrocarril", "fecocaril"): "pseudopalabra",
+    ("sol", "ol"): "pseudopalabra",
+    ("sapo", "apo"): "pseudopalabra",
+    ("mesa", "mea"): "pseudopalabra",
+    ("estrella", "etrella"): "pseudopalabra",
+    ("caracol", "caraco"): "pseudopalabra",
+    ("libro", "libo"): "pseudopalabra",
+    ("gracias", "gacias"): "pseudopalabra",
+    ("dragón", "dagón"): "pseudopalabra",
+    ("cuaderno", "cuadeno"): "pseudopalabra",
+    ("regalo", "legalo"): "pseudopalabra",
+    ("ropa", "lopa"): "pseudopalabra",
+    ("pirata", "pilata"): "pseudopalabra",
+    ("papel", "pape"): "pseudopalabra",
+    ("globo", "grobo"): "pseudopalabra",
+    ("lápiz", "rápiz"): "pseudopalabra",
+    ("pelota", "pedota"): "pseudopalabra",
+    ("escuela", "ecuela"): "pseudopalabra",
+    ("isla", "ila"): "pseudopalabra",
+    ("zapato", "tapato"): "pseudopalabra",
+    ("sandía", "tandía"): "pseudopalabra",
+}
 LEGACY_MANIFEST_COLUMNS = (
     "speaker_id",
     "archivo",
@@ -43,7 +77,13 @@ LEGACY_MANIFEST_COLUMNS = (
     "fonema_objetivo",
     "error_esperado",
 )
-MANIFEST_COLUMNS = LEGACY_MANIFEST_COLUMNS + ("duracion_s", "pico_dbfs")
+MANIFEST_COLUMNS = (
+    *LEGACY_MANIFEST_COLUMNS[:6],
+    "error_esperado",
+    "lexicalidad",
+    "duracion_s",
+    "pico_dbfs",
+)
 SPEAKER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 
 InputFn = Callable[[str], str]
@@ -60,6 +100,7 @@ class PlanEntry:
     categoria: str
     fonema: str
     error_esperado: str
+    lexicalidad: str = "-"
 
 
 @dataclass(frozen=True)
@@ -109,12 +150,58 @@ def audio_filename(entry: PlanEntry) -> str:
     )
 
 
+def _plan_row_values(row: dict[str, str]) -> dict[str, str]:
+    values = {
+        column: (row.get(column) or "").strip()
+        for column in PLAN_COLUMNS
+        if column != "fonema"
+    }
+    fonema = (row.get("fonema") or row.get("fonema_objetivo") or "").strip()
+    values["fonema"] = fonema
+    return values
+
+
+def _validate_lexicalidad(lexicalidad: str, line_number: int | None = None) -> str:
+    if lexicalidad not in VALID_LEXICALIDADES:
+        location = f" en la fila {line_number}" if line_number is not None else ""
+        raise ValueError(
+            f"Lexicalidad no válida '{lexicalidad}'{location}; "
+            "usa '-', 'palabra' o 'pseudopalabra'."
+        )
+    return lexicalidad
+
+
+def infer_lexicalidad(
+    palabra_objetivo: str,
+    produccion_real: str,
+    categoria: str = "",
+) -> str:
+    if categoria == "correcto" or palabra_objetivo == produccion_real:
+        return "-"
+    key = (palabra_objetivo, produccion_real)
+    if key in LEXICALIDAD_BY_KEY:
+        return LEXICALIDAD_BY_KEY[key]
+    raise ValueError(
+        "No se puede inferir la lexicalidad de "
+        f"({palabra_objetivo!r}, {produccion_real!r}); añade la columna lexicalidad."
+    )
+
+
 def load_plan(plan_path: Path = PLAN_PATH) -> list[PlanEntry]:
     with Path(plan_path).open("r", encoding="utf-8", newline="") as plan_file:
         reader = csv.DictReader(plan_file)
         if reader.fieldnames is None:
             raise ValueError("El plan de grabación está vacío o no tiene cabecera.")
-        missing = [column for column in PLAN_COLUMNS if column not in reader.fieldnames]
+        missing = [
+            column
+            for column in PLAN_COLUMNS
+            if column not in reader.fieldnames and column != "fonema"
+        ]
+        if (
+            "fonema" not in reader.fieldnames
+            and "fonema_objetivo" not in reader.fieldnames
+        ):
+            missing.append("fonema")
         if missing:
             raise ValueError(f"Faltan columnas en el plan: {', '.join(missing)}.")
 
@@ -122,17 +209,23 @@ def load_plan(plan_path: Path = PLAN_PATH) -> list[PlanEntry]:
         seen: set[tuple[str, str]] = set()
         seen_filenames: set[str] = set()
         for line_number, row in enumerate(reader, start=2):
-            values = {
-                column: (row.get(column) or "").strip() for column in PLAN_COLUMNS
-            }
+            values = _plan_row_values(row)
             if not all(values.values()):
                 raise ValueError(f"La fila {line_number} del plan está incompleta.")
+            _validate_lexicalidad(values["lexicalidad"], line_number)
             key = (values["palabra_objetivo"], values["produccion_real"])
             if key in seen:
                 raise ValueError(
                     f"El plan repite la grabación {key[0]}_{key[1]} en la fila {line_number}."
                 )
-            entry = PlanEntry(**values)
+            entry = PlanEntry(
+                palabra_objetivo=values["palabra_objetivo"],
+                produccion_real=values["produccion_real"],
+                categoria=values["categoria"],
+                fonema=values["fonema"],
+                error_esperado=values["error_esperado"],
+                lexicalidad=values["lexicalidad"],
+            )
             filename_key = audio_filename(entry).casefold()
             if filename_key in seen_filenames:
                 raise ValueError(
@@ -175,9 +268,29 @@ def build_manifest_row(
         "categoria": entry.categoria,
         "fonema_objetivo": entry.fonema,
         "error_esperado": entry.error_esperado,
+        "lexicalidad": entry.lexicalidad,
         "duracion_s": f"{metrics.duration_s:.2f}" if metrics else "",
         "pico_dbfs": f"{metrics.peak_dbfs:.1f}" if metrics else "",
     }
+
+
+def _manifest_row_from_csv(row: dict[str, str]) -> dict[str, str]:
+    values = {
+        column: (row.get(column) or "").strip() for column in LEGACY_MANIFEST_COLUMNS
+    }
+    for column in ("duracion_s", "pico_dbfs"):
+        values[column] = (row.get(column) or "").strip()
+    lexicalidad = (row.get("lexicalidad") or "").strip()
+    if not lexicalidad:
+        lexicalidad = infer_lexicalidad(
+            values["palabra_objetivo"],
+            values["produccion_real"],
+            values["categoria"],
+        )
+    else:
+        lexicalidad = _validate_lexicalidad(lexicalidad)
+    values["lexicalidad"] = lexicalidad
+    return {column: values[column] for column in MANIFEST_COLUMNS}
 
 
 def load_manifest(manifest_path: Path) -> list[dict[str, str]]:
@@ -196,10 +309,7 @@ def load_manifest(manifest_path: Path) -> list[dict[str, str]]:
         ]
         if missing:
             raise ValueError(f"Faltan columnas en el manifest: {', '.join(missing)}.")
-        return [
-            {column: row.get(column) or "" for column in MANIFEST_COLUMNS}
-            for row in reader
-        ]
+        return [_manifest_row_from_csv(row) for row in reader]
 
 
 def write_manifest(
@@ -250,6 +360,7 @@ def sync_manifest_with_disk(
     existing_rows: list[dict[str, str]] = []
     all_rows = load_manifest(manifest_path)
     existing_by_key = {(row["speaker_id"], row["archivo"]): row for row in all_rows}
+    plan_keys = {(clean_id, audio_relative_path(clean_id, entry)) for entry in entries}
 
     for entry in entries:
         if audio_path(data_dir, clean_id, entry).is_file():
@@ -261,7 +372,9 @@ def sync_manifest_with_disk(
                 row["pico_dbfs"] = previous_row["pico_dbfs"]
             existing_rows.append(row)
 
-    other_rows = [row for row in all_rows if row["speaker_id"] != clean_id]
+    other_rows = [
+        row for row in all_rows if (row["speaker_id"], row["archivo"]) not in plan_keys
+    ]
     updated_rows = other_rows + existing_rows
     updated_rows.sort(key=lambda row: row["speaker_id"])
 
@@ -616,6 +729,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--device",
         help="ID o nombre del dispositivo de entrada que se usará para grabar.",
     )
+    parser.add_argument(
+        "--plan",
+        type=Path,
+        default=PLAN_PATH,
+        help="Ruta del plan de grabación (por defecto spike/plan_grabacion.csv).",
+    )
     args = parser.parse_args(argv)
 
     if args.list_devices:
@@ -649,7 +768,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     try:
-        run_session(speaker_id, device=device.index)
+        run_session(speaker_id, plan_path=args.plan, device=device.index)
     except (EOFError, KeyboardInterrupt):
         print(
             "\nSesión interrumpida; las grabaciones guardadas se conservan.",
